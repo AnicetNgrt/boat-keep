@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# boat-keep: installed as /usr/local/bin/tmux, in front of /usr/bin/tmux. It's tmux as you know
+# it, with one change: when no tmux server runs yet, boat-keep-agent starts it (see spawn there
+# for why), so that Postgres, Chrome and other programs in it can be checkpointed.
+#
+# Right after a boot, the service may still be restoring your tmux server. Starting a second one
+# now would take its socket and make that restore fail, so wait for it: it's the server you want.
+if [ "$(id -un)" = user ] && [ -z "${TMUX:-}" ] && ! pgrep -xo -u user 'tmux: server' >/dev/null 2>&1; then
+  if [ -e /var/lib/boat-keep/current ] && [ ! -e /run/boat-keep.restored ]; then
+    echo "boat-keep: restoring your tmux session..." >&2
+    for _ in $(seq 1800); do
+      [ -e /run/boat-keep.restored ] && break
+      sleep 0.5
+    done
+  fi
+  if ! pgrep -xo -u user 'tmux: server' >/dev/null 2>&1; then
+    sudo -n /usr/local/sbin/boat-keep-agent spawn "$PATH" 2>/dev/null
+  fi
+fi
+exec /usr/bin/tmux "$@"
