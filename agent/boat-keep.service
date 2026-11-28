@@ -13,7 +13,7 @@ ExecStart=/usr/local/sbin/boat-keep-agent loop
 ExecStop=/usr/local/sbin/boat-keep-agent shutdown
 # Stopping the service never kills the kept processes; at shutdown they go with everything else.
 KillMode=process
-TimeoutStopSec=120
+TimeoutStopSec=300
 
 [Install]
 WantedBy=multi-user.target

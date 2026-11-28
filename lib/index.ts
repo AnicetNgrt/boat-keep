@@ -150,16 +150,25 @@ export function createBoatKeep(options: BoatKeepOptions = {}) {
     /** Checkpoint, then save a snapshot `boat new --from <name>` starts from with these processes. */
     async save(id: string, name: string) {
       // The processes stay paused until the snapshot is taken, so its disk matches their memory.
-      await agent(id, "checkpoint hold");
+      let failed = false;
       try {
+        await agent(id, "checkpoint hold");
         await api.saveSavedSnapshot({ savedSnapshotSaveRequest: { sandboxId: id, name } });
         const snap = await waitFor(`snapshot ${name} didn't finish saving`, 120, 5000, async () => {
           const s = (await api.getSavedSnapshot({ name })).snapshot;
           return s?.status === "ready" || s?.status === "failed" ? s : undefined;
         });
         if (snap.status === "failed") fail(`snapshot ${name} failed: ${snap.error ?? "unknown error"}`);
+      } catch (e) {
+        failed = true;
+        throw e;
       } finally {
-        await agent(id, "thaw").catch((e) => log(`${id}: its processes are still paused, run \`sudo ${AGENT} thaw\` there: ${e}`));
+        // thaw does nothing when nothing is paused. Its own failure is the error, unless the save already failed.
+        await agent(id, "thaw").catch((e) => {
+          const message = `${id}: its processes are still paused, run \`sudo ${AGENT} thaw\` there: ${e}`;
+          if (failed) log(message);
+          else fail(message);
+        });
       }
     },
   };

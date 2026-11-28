@@ -73,6 +73,10 @@ os.execv(\"/usr/bin/tmux\", [\"tmux\", \"-D\", \"-f\", \"/etc/boat-keep.tmux.con
     sleep 0.1
   done
   raise_pid_counter
+  if ! root_pid >/dev/null; then
+    log "couldn't start the tmux server for $KEEP_USER"
+    return 1
+  fi
 }
 
 # CRIU can't checkpoint the tmux server while a client outside it is connected. Each attached
@@ -98,7 +102,8 @@ ephemeral_files() {
     { find /proc/"$p"/fd -maxdepth 1 -type l -printf '%l\n'; awk '$6 ~ /^\// {print $6}' /proc/"$p"/maps
       readlink /proc/"$p"/cwd; } 2>/dev/null || true
   done | sed 's/ (deleted)$//' | { grep -E '^/(tmp|run|dev/shm)/' || true; } | sort -u | while read -r f; do
-    if [ -f "$f" ]; then echo "$f"; fi
+    # A folder too (a working directory in /tmp): tar stores it alone, see --no-recursion.
+    if [ -f "$f" ] || [ -d "$f" ]; then echo "$f"; fi
   done
 }
 
@@ -122,6 +127,8 @@ record_real_paths() {
   local dir=$1 home
   grep -aq "$LAZY/retired/" "$dir/files.img" 2>/dev/null || return 0
   home=$(getent passwd "$KEEP_USER" | cut -d: -f6)
+  # retired/home is the view of the home folder itself (retired/home/x is ~/x); the other views
+  # carry their path from / (retired/usr/bin/x is /usr/bin/x). CRIU 4 keeps every path in files.img.
   if crit decode -i "$dir/files.img" -o "$dir/files.json" 2>/dev/null &&
      sed -i "s#$LAZY/retired/home\([/\"]\)#${home#/}\1#g; s#$LAZY/retired/##g" "$dir/files.json" &&
      crit encode -i "$dir/files.json" -o "$dir/files.img.new" 2>/dev/null; then
@@ -258,7 +265,7 @@ checkpoint() {
   # Taken after the dump: before a stop the tree is paused by now, so the files match its memory.
   # shellcheck disable=SC2086
   ephemeral_files $pids > "$dir/eph.list"
-  if [ -s "$dir/eph.list" ]; then tar -cpf "$dir/eph.tar" -P -T "$dir/eph.list" 2>/dev/null || true; fi
+  if [ -s "$dir/eph.list" ]; then tar -cpf "$dir/eph.tar" -P --no-recursion -T "$dir/eph.list" 2>/dev/null || true; fi
   record_real_paths "$dir"
   # A fork copies the checkpoint in before it can restore; process memory compresses ~8x.
   find "$dir" -name 'pages-*.img' -exec zstd -q --rm -1 -T0 {} +
@@ -287,6 +294,8 @@ checkpoint() {
   mv -T "$STATE/current.new" "$STATE/current"
   # gen: can the tree have changed the disk since this checkpoint? clean = no, it's paused.
   if [ "$mode" = stop ]; then echo "clean $name" > "$STATE/gen"; else echo "dirty $name" > "$STATE/gen"; fi
+  # STOP_WAIT counts from here, not from the dump: a big checkpoint takes a while to compress.
+  if [ "$mode" = stop ]; then touch "$STATE/paused"; fi
   sync -f "$STATE"
   local keep d
   keep=$(chain "$dir")
@@ -380,8 +389,10 @@ restore_tree() {
   # running and writing (boat stop --force, a crash, a fork of a running sandbox). Restoring it
   # puts old memory on a newer disk, which is fine for most programs and wrong for one that
   # trusts both. STALE=refuse leaves such a checkpoint alone.
-  local gen
-  gen=$(cut -d' ' -f1 "$STATE/gen" 2>/dev/null || true)
+  # A marker written for another checkpoint (a crash between the two writes) says nothing: dirty.
+  local gen genname
+  read -r gen genname < "$STATE/gen" 2>/dev/null || true
+  if [ "${genname:-}" != "$(basename "$dir")" ]; then gen=dirty; fi
   if [ "$gen" = dirty ] && [ "$STALE" = refuse ]; then
     echo "not restored: the checkpoint is $(( $(date +%s) - TAKEN ))s old and its processes kept running after it (STALE=refuse)" > "$STATE/last-boot"
     log "$(cat "$STATE/last-boot")"
@@ -463,31 +474,36 @@ loop() {
   # comes late on the same boot means the sandbox ran on afterwards on this machine (a resume
   # within 10 minutes, a fork's source): the paused tree continues. So does one whose stop never
   # came, after STOP_WAIT seconds, or 15 minutes if it's held for a saved snapshot.
-  local last now since=0 paused_at=0 wait
+  # The wait counts from the end of the checkpoint (it touches $STATE/paused then), and a
+  # checkpoint still at work holds the lock: no thaw on that tick.
+  local last now since=0 wait paused_at
   last=$(date +%s)
   while sleep 1; do
     now=$(date +%s)
     if [ -e "$STATE/paused" ]; then
-      if [ "$paused_at" = 0 ]; then paused_at=$now; fi
       wait=$STOP_WAIT
       if [ -e "$STATE/hold" ]; then wait=900; fi
+      paused_at=$(stat -c %Y "$STATE/paused" 2>/dev/null || echo "$now")
       if [ $((now - last)) -gt 3 ]; then
-        (lock; thaw "the sandbox ran on after the stop") || true
-        paused_at=0
+        (thaw_unless_busy "the sandbox ran on after the stop") || true
       elif [ $((now - paused_at)) -gt "$wait" ]; then
-        (lock; thaw "no stop came in ${wait}s") || true
-        paused_at=0
+        (thaw_unless_busy "no stop came in ${wait}s") || true
       fi
     else
-      paused_at=0
       since=$((since + now - last))
       if [ "$since" -ge "$INTERVAL" ]; then
         since=0
         (checkpoint) || log "checkpoint failed"
+        now=$(date +%s)  # its own time isn't a gap
       fi
     fi
     last=$now
   done
+}
+thaw_unless_busy() {
+  exec 9>"$STATE/lock"
+  flock -n 9 || return 0
+  thaw "$1"
 }
 
 case "${1:-}" in

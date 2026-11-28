@@ -55,7 +55,7 @@ It has `setup`, `fork`, `stop`, `resume`, `resize`, `save`, `checkpoint` and `st
 
 Your tmux session and everything running inside it. Start the things you care about in tmux, after setup. Anything outside tmux isn't kept.
 
-Besides shells, node and the like, that covers Postgres, Redis, a JVM (a Minecraft server), headless Chrome (started with `--no-sandbox`) and GUI programs on their own X display (Xvfb), each tested across several stops and resumes on a new machine. They need a tmux server started after setup.
+Besides shells, node and the like, that covers Postgres, a JVM (a Minecraft server), headless Chrome (started with `--no-sandbox`) and GUI programs on their own X display (Xvfb), each tested across several stops and resumes on a new machine. They need a tmux server started after setup.
 
 It also works when you don't use boat-keep's commands:
 
@@ -73,7 +73,7 @@ Every scenario was tested on real sandboxes. Results are in [test/RESULTS.md](te
 - Setup turns off io_uring, which CRIU can't save. Some I/O gets a bit slower.
 - Docker containers, GPU, anything holding `/dev/kvm` (the Android emulator) and apps on the sandbox's own desktop aren't supported. GUI programs work on a display started inside tmux (Xvfb).
 - Chrome needs `--no-sandbox` (CRIU can't save its nested PID namespaces), and can only be saved once per run for now: the save after a restore fails.
-- Inside tmux there is no D-Bus, audio server or dconf, and programs get a minimal environment (your login shell's, not the one you ran `tmux` from). See `spawn` in the agent.
+- Inside tmux there is no D-Bus, audio server or dconf, and the server starts with a minimal environment: a few fixed variables and your `PATH`. What your shell's startup files set is there in each pane; what you exported by hand before you ran `tmux` isn't. Only the default tmux server is kept, not one on another socket (`-L`, `-S`). See `spawn` in the agent.
 - Open network connections come back closed.
 - On a new machine the whole save is read before anything comes back. Up to a few hundred MB that takes seconds. A multi-GB save can take minutes, longer than starting the program again would, and it makes the stop slower too.
 
@@ -96,7 +96,7 @@ A few things took real debugging to get right:
 - **PID clashes.** A fresh boot can take a PID a saved process needs, so new PIDs start at 1,000,000.
 - **Big memory.** A fork copies the save onto its disk before restore can read it, at about 120 MB/s. So saves are zstd-compressed (a 2 GB node heap becomes about 210 MB), and after the first full save each one only writes the memory that changed since the last (CRIU `--track-mem`, usually under a few MB in 0.2 s). A 2 GB process went from a 63 s fork to 23 s. Saves are also cut in 32 MB pieces and read in parallel before a restore, which is about 3x faster while the disk is still being copied in.
 
-Settings live in `/etc/boat-keep.conf` on the sandbox: `KEEP_USER`, `ROOT` (the process tree to keep, default `tmux: server`) `INTERVAL` (seconds between saves, default 300), `MAX_CHAIN` (incremental saves before the next full one, default 8), `STALE` (`restore` or `refuse`, see above) and `STOP_WAIT` (seconds paused processes wait for a stop that doesn't come, default 120). `/var/lib/boat-keep/history` on the sandbox has what every boot did.
+Settings live in `/etc/boat-keep.conf` on the sandbox: `KEEP_USER`, `ROOT` (the process tree to keep, default `tmux: server`) `INTERVAL` (seconds between saves, default 300), `MAX_CHAIN` (incremental saves before the next full one, default 8), `STALE` (`restore` or `refuse`, see above), `STOP_WAIT` (seconds paused processes wait for a stop that doesn't come, default 120) and `PREFETCH` (parallel readers of a save before a restore, default 32). `/var/lib/boat-keep/history` on the sandbox has what every boot did.
 
 ## Contributing
 

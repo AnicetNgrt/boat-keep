@@ -48,7 +48,7 @@ wait_kept() {
   for _ in $(seq 900); do
     # boat ssh prints its errors on stdout. The service writes this file when its restore is over.
     if boat ssh "$1" 'test -e /run/boat-keep.restored && systemctl is-active -q boat-keep' >/dev/null 2>&1; then
-      agent "$1" thaw || true
+      agent "$1" thaw || log "couldn't let the paused processes on $1 continue: boat ssh $1 sudo boat-keep-agent thaw"
       agent "$1" status | sed "s/^/$1: /" >&2
       return 0
     fi
@@ -139,7 +139,7 @@ sys.exit(not any(s['status'] == 'completed' and s['createdAt'] > '$since' for s 
     echo "$fork"
     ;;
   *)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//' >&2
+    sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//' >&2
     exit 2
     ;;
 esac
