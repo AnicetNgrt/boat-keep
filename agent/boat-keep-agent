@@ -390,8 +390,9 @@ restore_tree() {
   # puts old memory on a newer disk, which is fine for most programs and wrong for one that
   # trusts both. STALE=refuse leaves such a checkpoint alone.
   # A marker written for another checkpoint (a crash between the two writes) says nothing: dirty.
-  local gen genname
-  read -r gen genname < "$STATE/gen" 2>/dev/null || true
+  # So does a missing one (a checkpoint from an older agent, which never paused the tree).
+  local gen="" genname=""
+  if [ -e "$STATE/gen" ]; then read -r gen genname < "$STATE/gen" || true; fi
   if [ "${genname:-}" != "$(basename "$dir")" ]; then gen=dirty; fi
   if [ "$gen" = dirty ] && [ "$STALE" = refuse ]; then
     echo "not restored: the checkpoint is $(( $(date +%s) - TAKEN ))s old and its processes kept running after it (STALE=refuse)" > "$STATE/last-boot"
